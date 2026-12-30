@@ -160,10 +160,14 @@ var Paper = (function () {
     });
   }
 
+  var lastQr = {};
   function qr(s, text, x, y, size) {
-    var code = window.qrcode(0, 'M');
-    code.addData(text);
-    code.make();
+    var code = lastQr.text === text ? lastQr.code : window.qrcode(0, 'M');
+    if (lastQr.text !== text) {
+      code.addData(text);
+      code.make();
+      lastQr = { text: text, code: code };
+    }
     var n = code.getModuleCount(), m = size / n;
     for (var r = 0; r < n; r++) {
       for (var c = 0; c < n; c++) {

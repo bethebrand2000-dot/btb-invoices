@@ -4,7 +4,8 @@
   var MAX_ITEMS = 12;
   var KEYS = { token: 'btb-token', data: 'btb-data', draft: 'btb-draft' };
   var S = { settings: null, clients: [], invoices: [], sheetUrl: '', folderUrl: '', token: '', loaded: false, syncedAt: 0,
-    filter: 'All', editing: '', draft: null, cleared: null, saving: {}, justMade: '', route: 'home', open: '' };
+    filter: 'All', editing: '', draft: null, cleared: null, justMade: '',
+    outbox: [], writes: 0, stuck: '', syncWanted: false, pdfError: {}, paperFailed: false, route: 'home', open: '' };
 
   /* ---------- Small tools ---------- */
 
@@ -54,11 +55,11 @@
   function forget(key) { try { localStorage.removeItem(key); } catch (e) {} }
 
   var toastTimer;
-  function toast(text) {
+  function toast(text, ms) {
     $('toast').textContent = text;
     $('toast').classList.add('on');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { $('toast').classList.remove('on'); }, 3500);
+    toastTimer = setTimeout(function () { $('toast').classList.remove('on'); }, ms || 3500);
   }
 
   function todayIso() {
@@ -122,17 +123,20 @@
     var args = Array.prototype.slice.call(arguments, 1);
     return fetch(window.API_URL, {
       method: 'POST', body: JSON.stringify({ action: action, args: args, token: S.token }),
-      credentials: 'omit', redirect: 'follow', signal: AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined
+      credentials: 'omit', redirect: 'follow', keepalive: action !== 'savePdf' && action !== 'getData', signal: AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined
     }).catch(function (e) {
-      throw new Error(e.name === 'TimeoutError' ? 'Google took too long to answer. Try again.' : 'No connection. What you typed is still here, so try again when you are back online.');
+      throw later(e.name === 'TimeoutError' ? 'Google took too long to answer.' : 'No connection.');
     }).then(function (res) { return res.text(); }).then(function (text) {
       var reply;
-      try { reply = JSON.parse(text); } catch (e) { throw new Error('Google did not answer properly. Try again in a minute.'); }
+      try { reply = JSON.parse(text); } catch (e) { throw later('Google did not answer properly.'); }
       if (reply.ok) return reply.value;
       if (reply.signedOut) signOut(true);
-      throw new Error(reply.message);
+      throw /still running/.test(reply.message) ? later(reply.message) : new Error(reply.message);
     });
   }
+
+  /* A problem that trying again can fix, as opposed to Google refusing the request. */
+  function later(message) { var e = new Error(message); e.retry = true; return e; }
 
   function takeData(data) {
     ['settings', 'clients', 'invoices', 'sheetUrl', 'folderUrl'].forEach(function (k) { if (data[k]) S[k] = data[k]; });
@@ -146,19 +150,194 @@
   var syncing = false;
   function sync() {
     if (syncing || !S.token) return;
+    /* What is on this device is newer than the Sheet until every change has been sent. */
+    if (S.loaded && unsent()) { S.syncWanted = true; return; }
     syncing = true;
-    $('sync').textContent = S.loaded ? 'Updating…' : '';
+    var writes = S.writes;
     call('getData').then(function (data) {
+      if (!S.token) return;
+      var newer = unsent() || writes !== S.writes;
+      if (newer) S.syncWanted = true;
+      if (newer && S.loaded) return;
+      var same = S.loaded && ['settings', 'clients', 'invoices'].every(function (k) { return JSON.stringify(data[k]) === JSON.stringify(S[k]); });
       takeData(data);
       S.syncedAt = Date.now();
-      $('sync').textContent = '';
-      if (S.route === 'new') { if (!$('v-new').hidden) { renderPick(); refresh(); } else render(); }
-      else render(true);
+      showSaving('');
+      if (!same) redraw();
     }).catch(function (e) {
       if (!S.token) return;
-      $('sync').textContent = S.loaded ? 'Showing saved copy' : '';
+      showSaving(S.loaded ? 'Showing saved copy' : '');
       if (!S.loaded) fill($('v-loading'), [el('div', { class: 'card empty' }, el('p', { text: e.message }), el('button', { type: 'button', class: 'btn primary', text: 'Try again', click: sync }))]);
-    }).then(function () { syncing = false; });
+    }).then(function () { syncing = false; if (S.syncWanted) pump(); });
+  }
+  /* PDFs that cannot be made right now must not hold back everything else. */
+  function unsent() { return S.outbox.some(function (j) { return j.action !== 'savePdf' || !S.paperFailed; }); }
+  /* Updates what is on screen without disturbing anything being typed. */
+  function redraw() {
+    if (S.route === 'new' && !$('v-new').hidden) { renderPick(); refresh(); } else render(true);
+  }
+
+  /* ---------- Saving in the background ----------
+     Google takes 2 to 5 seconds per change, so each change shows at once and waits here until the Sheet has it.
+     Changes are kept on the device, so closing the app or losing signal does not lose them, and Google treats a repeat
+     of the same change as already done, so sending one twice is harmless. */
+
+  var sending = null, tries = 0, retryTimer, JOB = 'btb-job-';
+
+  function loadJobs() {
+    var jobs = [];
+    try { for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(JOB) === 0) jobs.push(read(localStorage.key(i))); } catch (e) {}
+    return jobs.filter(Boolean).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+  }
+  function addJob(job) {
+    job.id = Date.now().toString(36) + ('000' + (S.writes++).toString(36)).slice(-4) + newId().slice(-4);
+    S.outbox.push(job);
+    keep(JOB + job.id, job);
+    remember();
+    pump();
+  }
+  function dropJob(job) { S.outbox = S.outbox.filter(function (j) { return j !== job; }); forget(JOB + job.id); }
+  function waiting(key, pdfToo) { return S.outbox.some(function (j) { return j.key === key && (pdfToo || j.action !== 'savePdf'); }); }
+
+  function pump(again) {
+    if (again) { clearTimeout(retryTimer); S.stuck = ''; }
+    showSaving();
+    if (sending || S.stuck || !S.token) return;
+    /* PDFs go last, so they never hold up an invoice. */
+    var job = S.outbox.filter(function (j) { return j.action !== 'savePdf'; })[0] || S.outbox[0], args = job && job.args;
+    if (!unsent() && S.syncWanted) { S.syncWanted = false; sync(); }
+    if (!job) return;
+    if (job.action === 'savePdf') {
+      var inv = invoiceByNo(job.key);
+      if (!S.loaded || !Paper.ready()) return;
+      if (!inv) { dropJob(job); return pump(); }
+      args = [job.key, Paper.pdf(inv, S.settings).output('datauristring').split('base64,')[1]];
+    }
+    sending = job;
+    call.apply(null, [job.action].concat(args)).then(function (value) {
+      tries = 0;
+      dropJob(job);
+      if (!S.token) return;
+      S.writes++;
+      settle[job.action](job, value);
+    }, function (e) {
+      if (!S.token) return;
+      if (e.retry) wait(e.message); else { dropJob(job); refused(job, e.message); }
+    }).catch(function (e) { console.error(e); S.syncWanted = true; }).then(function () {
+      sending = null;
+      if (!S.token) return;
+      remember();
+      redraw();
+      pump();
+    });
+  }
+  function wait(message) {
+    S.stuck = message;
+    retryTimer = setTimeout(function () { pump(true); }, [4000, 15000, 60000][Math.min(tries++, 2)]);
+  }
+  function showSaving(note) {
+    var busy = S.outbox.some(function (j) { return j.action !== 'savePdf'; });
+    if (busy) $('sync').textContent = S.stuck ? 'Not saved yet' : 'Saving…';
+    else if (note !== undefined || /sav/i.test($('sync').textContent) && !/copy/.test($('sync').textContent)) $('sync').textContent = note || '';
+    if (S.route === 'invoice' && S.loaded && invoiceByNo(S.open)) renderDrive(invoiceByNo(S.open));
+  }
+
+  /* What Google sends back replaces what was shown in the meantime. */
+  var settle = {
+    createInvoice: function (job, res) {
+      var at = S.invoices.findIndex(function (i) { return i.unsaved === job.args[0].requestId; });
+      adopt(job.tempId, res.invoice.clientId);
+      if (at < 0) putInvoice(res.invoice);
+      else {
+        var shown = S.invoices[at].number;
+        S.invoices[at] = res.invoice;
+        if (shown !== res.invoice.number) {
+          follow(shown, res.invoice.number);
+          S.syncWanted = true; /* fetch the invoice that took it */
+          toast(shown + ' was already used, so this invoice is ' + res.invoice.number, 8000);
+        }
+      }
+      renumber();
+      takeClients(res.clients);
+      queuePdf(res.invoice.number);
+    },
+    updateInvoice: function (job, res) {
+      adopt(job.tempId, res.invoice.clientId);
+      if (!waiting(job.key)) putInvoice(res.invoice);
+      takeClients(res.clients);
+      queuePdf(job.key);
+    },
+    setInvoiceStatus: function (job, res) {
+      if (!waiting(job.key)) putInvoice(res.invoice);
+      if (job.pdf) queuePdf(job.key);
+    },
+    saveClient: function (job, res) { adopt(job.tempId, res.client.id); takeClients(res.clients); },
+    savePdf: function (job, res) { var inv = invoiceByNo(job.key); if (inv) inv.pdfUrl = res.invoice.pdfUrl; }
+  };
+  function refused(job, message) {
+    if (job.action === 'savePdf') { S.pdfError[job.key] = message; return; }
+    S.syncWanted = true;
+    if (job.action !== 'createInvoice') return toast('Not saved. ' + message, 8000);
+    /* Never throw away a typed invoice: hold it here while another one is being written, else put it back in the form. */
+    if (S.editing || !isBlank(S.draft)) { S.outbox.unshift(job); keep(JOB + job.id, job); return wait(message); }
+    S.invoices = S.invoices.filter(function (i) { return i.unsaved !== job.args[0].requestId; });
+    S.draft = job.draft;
+    S.draft.dated = true;
+    if (/^new-/.test(S.draft.client.id)) S.draft.client.id = '';
+    keepDraft();
+    if (S.route === 'new' || (S.route === 'invoice' && S.open === job.key)) { go('new', true); fail(message); }
+    else toast('Invoice not saved. It is back in New invoice. ' + message, 8000);
+  }
+
+  /* A new client gets its real ID from Google. Swap it in everywhere the temporary one was used. */
+  function adopt(temp, real) {
+    if (!temp || !real) return;
+    var swap = function (o, k) { if (o && o[k] === temp) o[k] = real; };
+    S.clients.forEach(function (c) { swap(c, 'id'); });
+    S.invoices.forEach(function (i) { swap(i, 'clientId'); });
+    swap(S.draft.client, 'id');
+    swap(editingClient, 'id');
+    S.outbox.forEach(function (j) {
+      j.args.forEach(function (a) { swap(a, 'id'); if (a) swap(a.client, 'id'); });
+      keep(JOB + j.id, j);
+    });
+  }
+  function takeClients(list) {
+    if (!S.outbox.some(function (j) { return /Client|createInvoice|updateInvoice/.test(j.action); })) S.clients = list;
+  }
+  /* The same rules as the Sheet: match by ID, then by name, else add. */
+  function putClient(c) {
+    var saved = clientById(c.id) || clientByName(c.name), temp = '';
+    if (!saved) { temp = 'new-' + newId(); saved = { id: temp }; S.clients.push(saved); }
+    saved.name = c.name.trim();
+    saved.address = c.address.trim();
+    saved.gst = c.gst.trim().toUpperCase();
+    saved.phone = c.phone.trim();
+    saved.regular = !!c.regular;
+    return { client: saved, tempId: temp };
+  }
+  function follow(from, to) {
+    if (S.justMade === from) S.justMade = to;
+    if (S.route === 'invoice' && S.open === from) { S.open = to; history.replaceState(null, '', '#invoice/' + encodeURIComponent(to)); }
+  }
+  /* Invoices still on their way move up if another device took their number. */
+  function renumber() {
+    var used = S.invoices.filter(function (i) { return !i.unsaved; }).map(function (i) { return i.number; });
+    S.invoices.forEach(function (i) {
+      if (!i.unsaved) return;
+      var number = nextInvoiceNumber_(i.date, used, S.settings);
+      if (number !== i.number) {
+        S.outbox.forEach(function (j) { if (j.args[0] && j.args[0].requestId === i.unsaved) j.key = number; });
+        follow(i.number, number);
+        i.number = number;
+      }
+      used.push(number);
+    });
+  }
+  function queuePdf(no) {
+    delete S.pdfError[no];
+    if (S.outbox.some(function (j) { return j.action === 'savePdf' && j.key === no && j !== sending; })) return;
+    addJob({ action: 'savePdf', args: [], key: no });
   }
 
   /* ---------- Signing in ---------- */
@@ -172,8 +351,10 @@
   function signOut(expired) {
     S.token = '';
     S.loaded = false;
+    clearTimeout(retryTimer);
+    S.stuck = '';
     [KEYS.token, KEYS.data].forEach(forget);
-    if (!expired) forget(KEYS.draft);
+    if (!expired) { forget(KEYS.draft); S.outbox.slice().forEach(dropJob); }
     document.querySelectorAll('dialog[open]').forEach(function (d) { d.close(); });
     showLogin(expired ? 'The passcode was changed. Enter the new one to continue.' : '');
   }
@@ -202,7 +383,18 @@
     if (location.hash === '#' + route) return render();
     if (replace) { history.replaceState(null, '', '#' + route); render(); } else location.hash = route;
   }
+  /* An app left open overnight, or a form started yesterday, must not date today's invoice yesterday.
+     A date the person picked themselves stays. */
+  function newDay() {
+    var today = todayIso(), d = S.draft, changed = S.day && S.day !== today;
+    S.day = today;
+    if (d && !d.dated && !S.editing && d.date !== today) { d.date = today; $('date').value = today; changed = true; }
+    return changed;
+  }
+  setInterval(function () { if (S.token && S.loaded && newDay()) redraw(); }, 20000);
+
   function render(quiet) {
+    newDay();
     var parts = location.hash.slice(1).split('/');
     var route = TITLES[parts[0]] ? parts[0] : 'home';
     var open = parts.length > 1 ? decodeURIComponent(parts.slice(1).join('/')) : '';
@@ -261,14 +453,14 @@
     return el('a', { class: 'foil', 'data-status': i.status, href: '#invoice/' + encodeURIComponent(i.number) },
       el('span', { class: 'f-text' }, el('span', { class: 'f-no', text: i.number }), el('b', { text: i.clientName }), el('small', {},
         el('span', { class: 'f-date', text: shortDate(i.date) }), el('span', { class: 'f-sep', text: ', ' }), el('span', { class: 'f-work', text: workText(i) }))),
-      el('span', { class: 'f-end' }, el('b', { text: rupees(i.amount) }), el('span', { class: 'tag', 'data-status': i.status, text: i.status })));
+      el('span', { class: 'f-end' }, el('b', { text: rupees(i.amount) }), el('span', { class: 'tag', 'data-status': i.unsaved ? 'Cancelled' : i.status, text: i.unsaved ? 'Saving' : i.status })));
   }
 
   /* ---------- New invoice ---------- */
 
   function copyClient(c) { return { id: c.id, name: c.name, address: c.address, gst: c.gst, phone: c.phone, regular: c.regular }; }
   function blankClient(name) { return { id: '', name: name || '', address: '', gst: '', phone: '', regular: false }; }
-  function blankDraft() { return { requestId: newId(), date: todayIso(), mode: 'pick', client: blankClient(), items: [{ description: '', amount: '' }] }; }
+  function blankDraft() { return { requestId: newId(), date: todayIso(), dated: false, mode: 'pick', client: blankClient(), items: [{ description: '', amount: '' }] }; }
   function isBlank(d) { return !d.client.name && !d.client.address && noLines(d); }
   function noLines(d) { return d.items.every(function (i) { return !i.description && !i.amount; }); }
   function keepDraft() { if (!S.editing) { if (isBlank(S.draft)) forget(KEYS.draft); else keep(KEYS.draft, S.draft); } }
@@ -419,8 +611,9 @@
   }
 
   function paint(box, inv) {
+    if (box.id === 'livePaper' && !box.offsetParent) return; /* not shown on phones */
     if (Paper.ready()) box.innerHTML = Paper.svg(inv, S.settings);
-    else fill(box, [el('p', { class: 'paper-note', text: 'The preview did not load. Reopen the app when you are online.' })]);
+    else if (S.paperFailed) fill(box, [el('p', { class: 'paper-note', text: 'The preview did not load. Reopen the app when you are online.' })]);
   }
 
   function clearErrors() {
@@ -455,25 +648,29 @@
 
   function submit() {
     if ($('create').disabled || !checkForm()) return;
-    var editing = S.editing, d = S.draft;
-    var payload = {
-      requestId: d.requestId, date: d.date, client: copyClient(d.client),
-      items: d.items.map(function (i) { return { description: i.description, amount: parseAmount(i.amount) }; })
-    };
-    $('create').disabled = true;
-    $('create').textContent = editing ? 'Saving…' : 'Creating…';
-    (editing ? call('updateInvoice', editing, payload) : call('createInvoice', payload)).then(function (res) {
-      S.clients = res.clients;
-      putInvoice(res.invoice);
-      if (!editing) forget(KEYS.draft);
+    var editing = S.editing, d = S.draft, put = putClient(d.client), c = put.client;
+    var items = d.items.map(function (i) { return { description: i.description.trim(), amount: parseAmount(i.amount) }; });
+    var payload = { requestId: d.requestId, date: d.date, client: copyClient(c), items: items };
+    var shown = { date: d.date, clientId: c.id, clientName: c.name, address: c.address, gst: c.gst, items: items, amount: sum(items) };
+    var number = editing || draftInvoice().number;
+    /* The buttons on the next screen sit where this one was, so swallow the second half of a double tap. */
+    quietUntil = Date.now() + 450;
+    if (editing) {
+      Object.assign(invoiceByNo(editing), shown);
       S.editing = '';
-      S.draft = editing ? (read(KEYS.draft) || blankDraft()) : blankDraft();
-      S.justMade = editing ? '' : res.invoice.number;
-      go('invoice/' + encodeURIComponent(res.invoice.number), true);
-      if (editing) toast('Correction saved');
-      storePdf(res.invoice.number);
-    }).catch(function (e) { if (S.token) { renderCreate(); fail(e.message); } });
+      S.draft = read(KEYS.draft) || blankDraft();
+      addJob({ action: 'updateInvoice', args: [editing, payload], key: editing, tempId: put.tempId });
+    } else {
+      S.invoices.push(Object.assign({ number: number, status: 'Unpaid', paidOn: '', pdfUrl: '', unsaved: d.requestId }, shown));
+      S.justMade = number;
+      S.draft = blankDraft();
+      addJob({ action: 'createInvoice', args: [payload], key: number, tempId: put.tempId, draft: d });
+      forget(KEYS.draft);
+    }
+    go('invoice/' + encodeURIComponent(number), true);
   }
+  var quietUntil = 0;
+  document.addEventListener('click', function (e) { if (Date.now() < quietUntil) { e.stopPropagation(); e.preventDefault(); } }, true);
 
   function putInvoice(inv) {
     var at = S.invoices.findIndex(function (i) { return i.number === inv.number; });
@@ -521,35 +718,33 @@
     $('togglePaid').lastElementChild.textContent = paid ? 'Mark unpaid' : 'Mark paid';
     $('togglePaid').hidden = off;
     $('edit').hidden = off;
+    /* Until Google confirms the number, the invoice must not go out. */
+    ['share', 'download', 'togglePaid', 'edit', 'cancel'].forEach(function (id) { $(id).disabled = !!inv.unsaved; });
     $('cancel').lastElementChild.textContent = off ? 'Restore this invoice' : 'Cancel this invoice';
     $('share').hidden = !canShare();
     $('download').classList.toggle('primary', !canShare());
     $('togglePaid').classList.toggle('wide', !canShare());
     var client = clientById(inv.clientId), phone = client ? client.phone.replace(/\D/g, '').replace(/^0+/, '') : '';
     if (phone.length === 10) phone = '91' + phone;
-    $('chat').hidden = phone.length < 11 || off;
+    $('chat').hidden = phone.length < 11 || off || !!inv.unsaved;
     if (!$('chat').hidden) $('chat').href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent('Invoice ' + inv.number + ' for Rs. ' + formatAmount_(inv.amount) + ' is attached.');
     renderDrive(inv);
     paint($('detailPaper'), inv);
   }
   function renderDrive(inv) {
-    var state = S.saving[inv.number], retry = function (label) { return el('button', { type: 'button', class: 'link', text: label, click: function () { storePdf(inv.number); } }); };
-    fill($('driveLine'), state === 'busy' ? [el('span', { text: 'Saving the PDF to Google Drive…' })] :
-      state ? [el('span', { text: 'The PDF is not in Google Drive yet. ' + state }), retry('Save it again')] :
+    var button = function (label, click) { return el('button', { type: 'button', class: 'link', text: label, click: click }); };
+    var savePdf = function () { queuePdf(inv.number); };
+    var sheet = waiting(inv.number), pdf = waiting(inv.number, true);
+    fill($('driveLine'), pdf && S.stuck ? [el('span', { text: S.stuck + ' This is kept on your device and saves by itself later.' }), button('Try now', function () { pump(true); })] :
+      inv.unsaved ? [el('span', { text: 'Saving. You can share it in a few seconds.' })] :
+      sheet ? [el('span', { text: 'Saving to your Google Sheet…' })] :
+      pdf && S.paperFailed ? [el('span', { text: 'The PDF maker did not load. Reopen the app when you are online.' })] :
+      pdf ? [el('span', { text: 'Saving the PDF to Google Drive…' })] :
+      S.pdfError[inv.number] ? [el('span', { text: 'The PDF is not in Google Drive yet. ' + S.pdfError[inv.number] }), button('Save it again', savePdf)] :
       inv.pdfUrl ? [el('span', { text: 'PDF saved.' }), el('a', { class: 'link', href: pickAccount(inv.pdfUrl), target: '_blank', rel: 'noopener', text: 'Open in Google Drive' })] :
-      [el('span', { text: 'No PDF in Google Drive.' }), retry('Save it now')]);
+      [el('span', { text: 'No PDF in Google Drive.' }), button('Save it now', savePdf)]);
   }
 
-  function storePdf(no) {
-    var update = function (state) {
-      S.saving[no] = state;
-      if (S.route === 'invoice' && S.open === no) renderDrive(invoiceByNo(no));
-    };
-    if (!Paper.ready()) return update('The PDF maker did not load. Reopen the app.');
-    update('busy');
-    var data = Paper.pdf(invoiceByNo(no), S.settings).output('datauristring').split('base64,')[1];
-    call('savePdf', no, data).then(function (res) { putInvoice(res.invoice); update(''); }).catch(function (e) { if (S.token) update(e.message); });
-  }
   function pdfFile(inv) { return new File([Paper.pdf(inv, S.settings).output('blob')], Paper.fileName(inv), { type: 'application/pdf' }); }
   function canShare() {
     try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] })); } catch (e) { return false; }
@@ -570,15 +765,12 @@
       toast('Sharing did not work here, so the PDF was downloaded');
     });
   }
-  function changeStatus(status, message) {
-    var no = S.open, before = invoiceByNo(no).status, buttons = [$('togglePaid'), $('cancel')];
-    buttons.forEach(function (b) { b.disabled = true; });
-    call('setInvoiceStatus', no, status).then(function (res) {
-      putInvoice(res.invoice);
-      if (S.route === 'invoice' && S.open === no) renderDetail();
-      toast(message);
-      if (status === 'Cancelled' || before === 'Cancelled') storePdf(no);
-    }).catch(function (e) { toast(e.message); }).then(function () { buttons.forEach(function (b) { b.disabled = false; }); });
+  function changeStatus(status) {
+    var inv = invoiceByNo(S.open), redo = status === 'Cancelled' || inv.status === 'Cancelled';
+    inv.status = status;
+    inv.paidOn = status === 'Paid' ? todayIso() : '';
+    addJob({ action: 'setInvoiceStatus', args: [inv.number, status], key: inv.number, pdf: redo });
+    renderDetail();
   }
 
   /* ---------- Clients ---------- */
@@ -617,10 +809,10 @@
     if (!name) return stop('Add the client name.');
     if (twin && (!editingClient || twin.id !== editingClient.id)) return stop(twin.name + ' is already in your client list.');
     if (bad) return stop(englishOnly(bad));
-    $('clientSave').disabled = true;
-    call('saveClient', { id: editingClient ? editingClient.id : '', name: name, address: $('eAddress').value, gst: $('eGst').value, phone: $('ePhone').value, regular: $('eRegular').checked })
-      .then(function (res) { S.clients = res.clients; remember(); $('clientDialog').close(); renderClients(); toast('Client saved'); })
-      .catch(function (err) { stop(err.message); }).then(function () { $('clientSave').disabled = false; });
+    var put = putClient({ id: editingClient ? editingClient.id : '', name: name, address: $('eAddress').value, gst: $('eGst').value, phone: $('ePhone').value, regular: $('eRegular').checked });
+    $('clientDialog').close();
+    addJob({ action: 'saveClient', args: [copyClient(put.client)], key: 'client', tempId: put.tempId });
+    renderClients();
   });
 
   /* ---------- More ---------- */
@@ -652,7 +844,7 @@
   Object.keys(FIELDS).forEach(function (id) { $(id).addEventListener('input', function () { S.draft.client[FIELDS[id]] = this.value; refresh(); }); });
   $('cRegular').addEventListener('change', function () { S.draft.client.regular = this.checked; keepDraft(); });
   $('pickSaved').addEventListener('click', function () { S.draft.client = blankClient(); S.draft.mode = 'pick'; $('pickSearch').value = ''; renderClientStep(); refresh(); });
-  $('date').addEventListener('change', function () { S.draft.date = this.value; refresh(); });
+  $('date').addEventListener('change', function () { S.draft.date = this.value; S.draft.dated = !!this.value && this.value !== todayIso(); refresh(); });
   $('addLine').addEventListener('click', function () { S.draft.items.push({ description: '', amount: '' }); renderLines(true); refresh(); });
   $('create').addEventListener('click', submit);
   $('clearForm').addEventListener('click', function () {
@@ -675,9 +867,11 @@
 
   $('share').addEventListener('click', function () { share(invoiceByNo(S.open)); });
   $('download').addEventListener('click', function () { download(invoiceByNo(S.open)); });
+  var toggledAt = 0;
   $('togglePaid').addEventListener('click', function () {
-    var paid = invoiceByNo(S.open).status === 'Paid';
-    changeStatus(paid ? 'Unpaid' : 'Paid', paid ? 'Marked unpaid' : 'Marked paid');
+    if (Date.now() - toggledAt < 450) return; /* the second half of a double tap */
+    toggledAt = Date.now();
+    changeStatus(invoiceByNo(S.open).status === 'Paid' ? 'Unpaid' : 'Paid');
   });
   $('again').addEventListener('click', function () {
     var inv = invoiceByNo(S.open), saved = clientById(inv.clientId);
@@ -696,16 +890,25 @@
     go('new');
   });
   $('cancel').addEventListener('click', function () {
-    if (invoiceByNo(S.open).status === 'Cancelled') return changeStatus('Unpaid', 'Invoice restored');
+    if (invoiceByNo(S.open).status === 'Cancelled') return changeStatus('Unpaid');
     $('cancelTitle').textContent = 'Cancel ' + S.open + '?';
     $('cancelDialog').showModal();
   });
   $('cancelKeep').addEventListener('click', function () { $('cancelDialog').close(); });
-  $('cancelYes').addEventListener('click', function () { $('cancelDialog').close(); changeStatus('Cancelled', 'Invoice cancelled'); });
+  $('cancelYes').addEventListener('click', function () { $('cancelDialog').close(); changeStatus('Cancelled'); });
   $('installBtn').addEventListener('click', function () { if (installEvent) { installEvent.prompt(); installEvent = null; renderMore(); } });
-  $('signOut').addEventListener('click', function () { signOut(false); });
+  $('signOut').addEventListener('click', function () {
+    if (S.outbox.length && !confirm('Some changes are not in your Google Sheet yet and will be lost. Sign out anyway?')) return;
+    signOut(false);
+  });
   /* Coming back to the app picks up invoices made on the other device. */
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.token && Date.now() - S.syncedAt > 60000) sync(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !S.token) return;
+    if (S.loaded && newDay()) redraw();
+    if (S.stuck) pump(true);
+    if (Date.now() - S.syncedAt > 10000) sync();
+  });
+  window.addEventListener('online', function () { if (S.stuck) pump(true); });
 
   function start() {
     $('login').hidden = true;
@@ -713,12 +916,34 @@
     var saved = read(KEYS.data);
     if (saved && saved.settings) takeData(saved);
     S.draft = read(KEYS.draft) || blankDraft();
+    S.outbox = loadJobs();
     render();
+    pump();
     sync();
+    if (!Paper.ready()) setTimeout(loadPaper, 0);
+  }
+
+  /* The PDF maker is large, so it loads after the first screen is up. */
+  function loadPaper() {
+    ['vendor/qrcode.js', 'vendor/jspdf.umd.min.js'].forEach(function (src) {
+      var s = el('script', { src: src });
+      s.onload = function () { if (Paper.ready() && S.loaded) { redraw(); pump(); } };
+      s.onerror = function () { S.paperFailed = true; if (S.loaded) redraw(); pump(); };
+      document.head.append(s);
+    });
   }
 
   Paper.loadScreenFont();
   S.token = read(KEYS.token) || '';
   if (S.token) start(); else showLogin();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+
+  /* The app opens from its own copy. A new version downloads quietly and takes over at the next change of screen. */
+  if ('serviceWorker' in navigator) {
+    var known = !!navigator.serviceWorker.controller, updated = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () { updated = known; known = true; });
+    window.addEventListener('hashchange', function () {
+      if (updated && S.route !== 'new' && !S.outbox.length && !document.querySelector('dialog[open]')) location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
 })();

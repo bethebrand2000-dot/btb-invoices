@@ -56,8 +56,6 @@ h2 { font: 700 1.1875rem/1.2 var(--head); }
 .icon-btn.dark { color: var(--ink); margin: 0 -0.5rem 0 0; }
 .icon-btn:active { background: rgb(255 255 255 / .16); }
 main { padding: 1rem 1rem calc(6.5rem + var(--safe-b)); }
-.view { animation: arrive 180ms ease-out; }
-@keyframes arrive { from { opacity: 0; transform: translateY(0.375rem); } }
 .nav { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border-top: 1px solid var(--line);
   padding: 0.375rem 0.375rem calc(0.375rem + var(--safe-b)); }
 .nav a { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 3.25rem; color: var(--soft); font-size: 0.75rem; font-weight: 600; text-decoration: none; border-radius: 0.75rem; }
@@ -204,6 +202,7 @@ output.stamp { padding-top: 1rem; }
 .total-btn span { font-size: 0.875rem; font-weight: 650; color: var(--carbon); }
 .work-paper { display: none; }
 .paper { background: #fff; box-shadow: 0 1px 2px rgb(23 26 36 / .14), 0 0.625rem 1.75rem rgb(23 26 36 / .12); }
+.paper:empty { aspect-ratio: 794 / 1123; }
 .paper svg { display: block; width: 100%; height: auto; }
 .paper-note { padding: 1.5rem; color: var(--soft); }
 
@@ -220,7 +219,8 @@ output.stamp { padding-top: 1rem; }
 .ticket[data-status=Cancelled] .ticket-main strong { text-decoration: line-through; color: var(--soft); }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.625rem; margin-top: 1.125rem; }
 .actions .primary, .actions .wide { grid-column: 1 / -1; }
-.drive { min-height: 2.75rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; font-size: 0.875rem; color: var(--soft); }
+.menu button:disabled { opacity: .5; cursor: default; }
+.drive { min-height: 2.75rem; padding: 0.5rem 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; font-size: 0.875rem; color: var(--soft); }
 .drive .link { font-size: 0.875rem; }
 
 /* Clients and More */
