@@ -40,25 +40,31 @@ function amountInWords_(amount) {
 
 /**
  * The next free invoice number.
+ * Serial style: BTB/26-27/001, 002, 003 ... one count for all clients. 26-27 is the financial year of the
+ *               invoice date, and the count restarts at 001 each 1 April.
  * Date style:   BTB 21/12/26, then BTB-2-21/12/26, BTB-3-21/12/26 for the same day.
- * Serial style: BTB-2026-1, BTB-2026-2 ... restarting each calendar year.
  */
 function nextInvoiceNumber_(dateIso, usedNumbers, settings) {
+  var key = function (s) { return String(s).replace(/\s+/g, ' ').trim().toUpperCase(); };
   var prefix = settings.prefix || 'INV';
   var parts = dateIso.split('-');
-  var key = function (s) { return String(s).replace(/\s+/g, ' ').trim().toUpperCase(); };
   var used = {};
   usedNumbers.forEach(function (n) { used[key(n)] = true; });
   var n;
-  if (/^serial$/i.test(settings.numberStyle || '')) {
-    var head = prefix + '-' + parts[0] + '-';
-    n = Math.max(1, parseInt(settings.serialStart, 10) || 1);
+  if (!/^date$/i.test(settings.numberStyle || '')) {
+    var two = function (y) { return ('0' + (y % 100)).slice(-2); };
+    var from = Number(parts[0]) - (Number(parts[1]) < 4 ? 1 : 0);
+    var year = two(from) + '-' + two(from + 1);
+    var last = 0, otherYears = false;
     Object.keys(used).forEach(function (u) {
-      if (u.indexOf(head.toUpperCase()) !== 0) return;
-      var tail = u.slice(head.length);
-      if (/^\d+$/.test(tail)) n = Math.max(n, Number(tail) + 1);
+      if (u.indexOf(key(prefix) + '/') !== 0) return;
+      var m = /^(\d\d-\d\d)\/(\d+)$/.exec(u.slice(key(prefix).length + 1));
+      if (m && m[1] === year) last = Math.max(last, Number(m[2]));
+      else if (m) otherYears = true;
     });
-    return head + n;
+    // "Serial starts at" carries on from older invoices, so it counts only in the first year.
+    n = Math.max(last + 1, otherYears ? 1 : parseInt(settings.serialStart, 10) || 1);
+    return prefix + '/' + year + '/' + (n < 1000 ? ('00' + n).slice(-3) : n);
   }
   var day = parts[2] + '/' + parts[1] + '/' + parts[0].slice(2);
   var number = prefix + ' ' + day;
