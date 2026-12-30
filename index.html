@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<title>Be The Brand Invoices</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#27348b">
+<meta name="apple-mobile-web-app-title" content="BTB Invoices">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon-48.png" sizes="48x48" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<section id="login" class="login" hidden>
+  <form id="loginForm" class="login-card" novalidate>
+    <img src="icons/logo.svg" alt="" width="132" height="132">
+    <h1>Be The Brand Invoices</h1>
+    <p>Enter your app passcode. You only do this once on each device.</p>
+    <label class="sr" for="passcode">App passcode</label>
+    <input id="passcode" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" enterkeyhint="go">
+    <p class="error" id="loginError" role="alert" hidden></p>
+    <button type="submit" class="btn primary big" id="loginBtn">Open invoices</button>
+    <p class="fine">The passcode is in your Google Sheet, in the Settings tab.</p>
+  </form>
+</section>
+
+<div id="app" class="app" hidden>
+  <nav class="nav" aria-label="Main">
+    <a class="nav-brand" href="#home"><img src="icons/logo.svg" alt="" width="40" height="40"><span>Be The Brand<small>Invoices</small></span></a>
+    <a href="#home" data-tab="home"><i data-icon="home"></i>Home</a>
+    <a href="#invoices" data-tab="invoices"><i data-icon="file"></i>Invoices</a>
+    <a href="#new" data-tab="new" class="nav-new"><i data-icon="plus"></i><span>New<em> invoice</em></span></a>
+    <a href="#clients" data-tab="clients"><i data-icon="users"></i>Clients</a>
+    <a href="#more" data-tab="more"><i data-icon="more"></i>More</a>
+  </nav>
+
+  <div class="stage">
+    <header class="bar">
+      <img class="bar-logo" id="barLogo" src="icons/logo.svg" alt="" width="34" height="34">
+      <button type="button" class="icon-btn" id="back" aria-label="Back" hidden><i data-icon="back"></i></button>
+      <h1 id="title" tabindex="-1"></h1>
+      <span class="sync" id="sync" role="status"></span>
+    </header>
+
+    <main>
+      <section id="v-loading" class="view" hidden><p class="loading">Loading your invoices…</p></section>
+
+      <section id="v-home" class="view" hidden>
+        <div class="ticket">
+          <a class="ticket-main" href="#invoices" id="dueLink">
+            <span class="t-label">To collect</span>
+            <strong id="dueSum"></strong>
+            <span id="dueCount"></span>
+          </a>
+          <div class="ticket-stub">
+            <span class="t-label" id="gotLabel"></span>
+            <strong id="gotSum"></strong>
+          </div>
+        </div>
+        <div class="home-cols">
+          <section>
+            <h2>Bill a regular client</h2>
+            <div class="card rows" id="homeClients"></div>
+          </section>
+          <section>
+            <div class="h-row"><h2>Recent invoices</h2><a class="link" href="#invoices" id="seeAll">See all</a></div>
+            <div class="foils" id="homeInvoices"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="v-new" class="view work" hidden>
+        <div class="work-form">
+          <div class="note" id="editNote" hidden><span id="editText"></span><button type="button" class="link" id="editStop">Stop</button></div>
+
+          <section class="card step">
+            <h2>Who is it for?</h2>
+            <div id="pick">
+              <input id="pickSearch" type="search" placeholder="Search, or type a new name" aria-label="Search clients or type a new name" autocomplete="off" enterkeyhint="search">
+              <div class="rows picks" id="pickList"></div>
+            </div>
+            <div id="chosen" class="chosen" hidden></div>
+            <div id="fields" class="fields" hidden>
+              <div class="field"><label for="cName">Client name</label><input id="cName" type="text" autocapitalize="words" autocomplete="off"></div>
+              <p class="hint" id="cTwin" hidden><span></span> <button type="button" class="link" id="cTwinUse">Use saved details</button></p>
+              <div class="field"><label for="cAddress">Address</label><textarea id="cAddress" rows="3" autocomplete="off"></textarea></div>
+              <div class="pair">
+                <div class="field"><label for="cGst">GST No <em>optional</em></label><input id="cGst" type="text" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off"></div>
+                <div class="field"><label for="cPhone">WhatsApp <em>optional</em></label><input id="cPhone" type="tel" inputmode="tel" autocomplete="off"></div>
+              </div>
+              <p class="hint" id="cGstHint" hidden>Check the GST number. It should be 15 characters, like 33ABCDE1234F1Z5.</p>
+              <label class="check"><input id="cRegular" type="checkbox"><span>Regular client<small>Shows on Home, ready to bill again</small></span></label>
+              <button type="button" class="link" id="pickSaved">Choose a saved client</button>
+            </div>
+          </section>
+
+          <section class="card step">
+            <h2>What is it for?</h2>
+            <button type="button" class="repeat" id="repeat" hidden><i data-icon="repeat"></i><span><b id="repeatTitle"></b><small id="repeatText"></small></span></button>
+            <div id="lines"></div>
+            <button type="button" class="link with-icon" id="addLine"><i data-icon="plus"></i>Add another line</button>
+            <p class="words" id="words"></p>
+          </section>
+
+          <section class="card step pair">
+            <div class="field"><label for="date">Invoice date</label><input id="date" type="date" required></div>
+            <div class="field"><span class="label">Invoice number</span><output id="nextNo" class="stamp"></output></div>
+          </section>
+
+          <button type="button" class="link" id="clearForm">Clear form</button>
+          <p class="error" id="formError" role="alert" hidden></p>
+        </div>
+        <aside class="work-paper"><div class="paper" id="livePaper"></div></aside>
+        <div class="action-bar">
+          <button type="button" class="total-btn" id="previewBtn"><strong id="total"></strong><span>Preview</span></button>
+          <button type="button" class="btn primary big" id="create"></button>
+        </div>
+      </section>
+
+      <section id="v-invoices" class="view" hidden>
+        <div class="tools">
+          <div class="seg" role="group" aria-label="Show" id="seg">
+            <button type="button" data-filter="All">All</button><button type="button" data-filter="Unpaid">Unpaid</button><button type="button" data-filter="Paid">Paid</button>
+          </div>
+          <input id="invSearch" type="search" placeholder="Search client, number or work" aria-label="Search invoices" enterkeyhint="search">
+        </div>
+        <div id="invList"></div>
+      </section>
+
+      <section id="v-invoice" class="view detail" hidden>
+        <div class="detail-side">
+          <p class="done" id="done" hidden><i data-icon="check"></i>Invoice created</p>
+          <div class="ticket small" id="dTicket">
+            <div class="ticket-main">
+              <span class="stamp" id="dNo"></span>
+              <strong id="dAmount"></strong>
+              <span id="dClient"></span>
+            </div>
+            <div class="ticket-stub"><strong id="dStatus"></strong><span id="dWhen"></span></div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn primary big" id="share"><i data-icon="share"></i>Share PDF</button>
+            <button type="button" class="btn" id="download"><i data-icon="download"></i>Download</button>
+            <button type="button" class="btn" id="togglePaid"><i data-icon="check"></i><span></span></button>
+          </div>
+          <p class="drive" id="driveLine" aria-live="polite"></p>
+          <div class="card rows menu">
+            <a id="chat" target="_blank" rel="noopener" hidden><i data-icon="chat"></i>Open WhatsApp chat</a>
+            <button type="button" id="again"><i data-icon="repeat"></i>Bill this again</button>
+            <button type="button" id="edit"><i data-icon="edit"></i>Correct this invoice</button>
+            <button type="button" id="cancel"><i data-icon="x"></i><span></span></button>
+          </div>
+        </div>
+        <div class="paper" id="detailPaper"></div>
+      </section>
+
+      <section id="v-clients" class="view" hidden>
+        <div class="tools">
+          <input id="cliSearch" type="search" placeholder="Search name or address" aria-label="Search clients" enterkeyhint="search">
+          <button type="button" class="btn" id="addClient"><i data-icon="plus"></i>Add client</button>
+        </div>
+        <div class="clients" id="cliList"></div>
+      </section>
+
+      <section id="v-more" class="view narrow" hidden>
+        <div class="card install" id="install" hidden>
+          <img src="icons/logo.svg" alt="" width="52" height="52">
+          <div><h2>Keep it on your home screen</h2><p id="installText"></p><button type="button" class="btn primary" id="installBtn" hidden>Install app</button></div>
+        </div>
+        <h2>Your records</h2>
+        <div class="card rows menu">
+          <a id="sheetLink" target="_blank" rel="noopener"><i data-icon="sheet"></i>Open Google Sheet<i data-icon="out" class="end"></i></a>
+          <a id="folderLink" target="_blank" rel="noopener"><i data-icon="folder"></i>Open PDF folder<i data-icon="out" class="end"></i></a>
+        </div>
+        <h2>Printed on your invoices</h2>
+        <div class="card facts"><dl id="facts"></dl><p class="hint">To change these, edit the Settings tab in your Google Sheet, then reopen the app.</p></div>
+        <button type="button" class="btn" id="signOut">Sign out on this device</button>
+      </section>
+    </main>
+  </div>
+</div>
+
+<dialog id="previewDialog" class="sheet" aria-label="Invoice preview">
+  <div class="sheet-top"><h2>Preview</h2><button type="button" class="icon-btn dark" id="previewClose" aria-label="Close preview"><i data-icon="x"></i></button></div>
+  <div class="paper" id="previewPaper"></div>
+</dialog>
+
+<dialog id="clientDialog" aria-labelledby="clientTitle">
+  <form id="clientForm" class="fields" novalidate autocomplete="off">
+    <h2 id="clientTitle"></h2>
+    <div class="field"><label for="eName">Client name</label><input id="eName" type="text" autocapitalize="words"></div>
+    <div class="field"><label for="eAddress">Address</label><textarea id="eAddress" rows="4"></textarea></div>
+    <div class="pair">
+      <div class="field"><label for="eGst">GST No <em>optional</em></label><input id="eGst" type="text" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div class="field"><label for="ePhone">WhatsApp <em>optional</em></label><input id="ePhone" type="tel" inputmode="tel"></div>
+    </div>
+    <label class="check"><input id="eRegular" type="checkbox"><span>Regular client<small>Shows on Home, ready to bill again</small></span></label>
+    <p class="error" id="clientError" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="btn" id="clientClose">Close</button><button type="submit" class="btn primary" id="clientSave">Save client</button></div>
+  </form>
+</dialog>
+
+<dialog id="cancelDialog" aria-labelledby="cancelTitle">
+  <h2 id="cancelTitle"></h2>
+  <p>The number stays in your records, marked Cancelled, and is never given to another invoice. You can restore it later.</p>
+  <div class="dialog-actions"><button type="button" class="btn" id="cancelKeep">Keep invoice</button><button type="button" class="btn danger" id="cancelYes">Cancel invoice</button></div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="config.js"></script>
+<script src="shared.js"></script>
+<script src="paper.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
