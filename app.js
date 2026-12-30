@@ -83,6 +83,8 @@
   function avatar(name) { return el('span', { class: 'avatar', 'aria-hidden': 'true', text: initials(name) }); }
   function oneLine(address) { return address.replace(/\s*\n\s*/g, ', '); }
   function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+  /* With two Google accounts signed in, a plain link opens as the first one. This lets the person pick the right one. */
+  function pickAccount(url) { return 'https://accounts.google.com/AccountChooser?continue=' + encodeURIComponent(url); }
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
   function clientById(id) { return S.clients.filter(function (c) { return id && c.id === id; })[0]; }
@@ -525,7 +527,7 @@
     var state = S.saving[inv.number], retry = function (label) { return el('button', { type: 'button', class: 'link', text: label, click: function () { storePdf(inv.number); } }); };
     fill($('driveLine'), state === 'busy' ? [el('span', { text: 'Saving the PDF to Google Drive…' })] :
       state ? [el('span', { text: 'The PDF is not in Google Drive yet. ' + state }), retry('Save it again')] :
-      inv.pdfUrl ? [el('span', { text: 'PDF saved.' }), el('a', { class: 'link', href: inv.pdfUrl, target: '_blank', rel: 'noopener', text: 'Open in Google Drive' })] :
+      inv.pdfUrl ? [el('span', { text: 'PDF saved.' }), el('a', { class: 'link', href: pickAccount(inv.pdfUrl), target: '_blank', rel: 'noopener', text: 'Open in Google Drive' })] :
       [el('span', { text: 'No PDF in Google Drive.' }), retry('Save it now')]);
   }
 
@@ -617,8 +619,8 @@
   var installEvent = null;
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEvent = e; if (S.route === 'more') renderMore(); });
   function renderMore() {
-    $('sheetLink').href = S.sheetUrl;
-    $('folderLink').href = S.folderUrl;
+    $('sheetLink').href = pickAccount(S.sheetUrl);
+    $('folderLink').href = pickAccount(S.folderUrl);
     var s = S.settings;
     fill($('facts'), [].concat.apply([], [['Business', s.businessName], ['Address', s.addressLine1 + ' ' + s.addressLine2], ['Account name', s.accountName], ['Bank', s.bankName],
       ['Account number', s.accountNumber], ['IFSC', s.ifsc], ['Branch', s.branch], ['GPay', s.gpay], ['Number style', s.numberStyle]].map(function (f) { return [el('dt', { text: f[0] }), el('dd', { text: f[1] })]; })));
