@@ -195,6 +195,8 @@
 
   /* ---------- Moving between screens ---------- */
 
+  var wide = matchMedia('(min-width: 960px)');
+  wide.addEventListener('change', function () { if (S.token) render(true); });
   var TITLES = { home: 'Be The Brand', 'new': 'New invoice', invoices: 'Invoices', invoice: 'Invoice', clients: 'Clients', more: 'More' };
   function go(route, replace) {
     if (location.hash === '#' + route) return render();
@@ -212,7 +214,7 @@
     var view = S.loaded ? route : 'loading';
     document.querySelectorAll('.view').forEach(function (v) { v.hidden = v.id !== 'v-' + view; });
     document.body.classList.toggle('writing', route === 'new' && S.loaded);
-    $('title').textContent = route === 'new' && S.editing ? 'Correct invoice' : TITLES[route];
+    $('title').textContent = route === 'new' && S.editing ? 'Correct invoice' : route === 'home' && wide.matches ? 'Home' : TITLES[route];
     $('back').hidden = route !== 'new' && route !== 'invoice';
     $('barLogo').hidden = !$('back').hidden;
     document.querySelectorAll('.nav a').forEach(function (a) {
@@ -230,6 +232,10 @@
     var month = todayIso().slice(0, 7);
     showSum($('dueSum'), sum(due));
     $('dueCount').textContent = due.length ? plural(due.length, 'unpaid invoice') : (live.length ? 'Everything is paid' : 'No invoices yet');
+    var billed = live.filter(function (i) { return i.date.slice(0, 7) === month; });
+    $('billedLabel').textContent = 'Billed in ' + MONTHS[month.slice(5) - 1];
+    $('billedSum').textContent = rupees(sum(billed));
+    $('billedCount').textContent = plural(billed.length, 'invoice');
     $('gotLabel').textContent = 'Received in ' + MONTHS[month.slice(5) - 1];
     $('gotSum').textContent = rupees(sum(live.filter(function (i) { return i.status === 'Paid' && (i.paidOn || i.date).slice(0, 7) === month; })));
 
@@ -245,13 +251,16 @@
 
     var recent = newestFirst(S.invoices).slice(0, 5);
     $('seeAll').hidden = !recent.length;
-    fill($('homeInvoices'), recent.length ? recent.map(foil) : [el('div', { class: 'card empty' }, el('p', { text: 'Your invoices show up here, and in your Google Sheet.' }),
-      el('a', { class: 'btn primary', href: '#new', text: 'Create your first invoice' }))]);
+    fill($('homeInvoices'), recent.length ? recent.map(foil) : [el('div', { class: 'card empty first' }, el('div', {}, el('p', { text: 'Your invoices show up here, and in your Google Sheet.' }),
+      el('a', { class: 'btn primary', href: '#new', text: 'Create your first invoice' })), el('div', { class: 'peek', 'aria-hidden': 'true' }))]);
+    var peek = document.querySelector('.peek');
+    if (peek && wide.matches) paint(peek, { number: nextInvoiceNumber_(todayIso(), [], S.settings), date: todayIso(), clientName: '', address: '', gst: '', status: 'Unpaid', items: [{ description: '', amount: 0 }] });
   }
 
   function foil(i) {
     return el('a', { class: 'foil', 'data-status': i.status, href: '#invoice/' + encodeURIComponent(i.number) },
-      el('span', { class: 'f-text' }, el('span', { class: 'f-no', text: i.number }), el('b', { text: i.clientName }), el('small', { text: shortDate(i.date) + ', ' + workText(i) })),
+      el('span', { class: 'f-text' }, el('span', { class: 'f-no', text: i.number }), el('b', { text: i.clientName }), el('small', {},
+        el('span', { class: 'f-date', text: shortDate(i.date) }), el('span', { class: 'f-sep', text: ', ' }), el('span', { class: 'f-work', text: workText(i) }))),
       el('span', { class: 'f-end' }, el('b', { text: rupees(i.amount) }), el('span', { class: 'tag', 'data-status': i.status, text: i.status })));
   }
 
@@ -628,6 +637,7 @@
     $('install').hidden = !!installed;
     $('installBtn').hidden = !installEvent;
     $('installText').textContent = installEvent ? 'It opens like any other app, with its own icon.' :
+      wide.matches ? 'In Chrome, click Install in the address bar. It then opens in its own window, with its own icon.' :
       'On iPhone, open this page in Safari, tap Share, then Add to Home Screen. On Android, tap the browser menu, then Add to Home screen.';
   }
 

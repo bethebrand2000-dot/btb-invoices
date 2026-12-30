@@ -54,11 +54,18 @@
 
       <section id="v-home" class="view" hidden>
         <div class="ticket">
-          <a class="ticket-main" href="#invoices" id="dueLink">
-            <span class="t-label">To collect</span>
-            <strong id="dueSum"></strong>
-            <span id="dueCount"></span>
-          </a>
+          <div class="ticket-main">
+            <a class="due" href="#invoices" id="dueLink">
+              <span class="t-label">To collect</span>
+              <strong id="dueSum"></strong>
+              <span id="dueCount"></span>
+            </a>
+            <div class="billed">
+              <span class="t-label" id="billedLabel"></span>
+              <strong id="billedSum"></strong>
+              <span id="billedCount"></span>
+            </div>
+          </div>
           <div class="ticket-stub">
             <span class="t-label" id="gotLabel"></span>
             <strong id="gotSum"></strong>
@@ -169,19 +176,25 @@
         <div class="clients" id="cliList"></div>
       </section>
 
-      <section id="v-more" class="view narrow" hidden>
-        <div class="card install" id="install" hidden>
-          <img src="icons/logo.svg" alt="" width="52" height="52">
-          <div><h2>Keep it on your home screen</h2><p id="installText"></p><button type="button" class="btn primary" id="installBtn" hidden>Install app</button></div>
+      <section id="v-more" class="view" hidden>
+        <div class="more-cols">
+          <div>
+            <div class="card install" id="install" hidden>
+              <img src="icons/logo.svg" alt="" width="52" height="52">
+              <div><h2>Keep it one tap away</h2><p id="installText"></p><button type="button" class="btn primary" id="installBtn" hidden>Install app</button></div>
+            </div>
+            <h2>Your records</h2>
+            <div class="card rows menu">
+              <a id="sheetLink" target="_blank" rel="noopener"><i data-icon="sheet"></i>Open Google Sheet<i data-icon="out" class="end"></i></a>
+              <a id="folderLink" target="_blank" rel="noopener"><i data-icon="folder"></i>Open PDF folder<i data-icon="out" class="end"></i></a>
+            </div>
+          </div>
+          <div>
+            <h2>Printed on your invoices</h2>
+            <div class="card facts"><dl id="facts"></dl><p class="hint">To change these, edit the Settings tab in your Google Sheet, then reopen the app.</p></div>
+            <button type="button" class="btn" id="signOut">Sign out on this device</button>
+          </div>
         </div>
-        <h2>Your records</h2>
-        <div class="card rows menu">
-          <a id="sheetLink" target="_blank" rel="noopener"><i data-icon="sheet"></i>Open Google Sheet<i data-icon="out" class="end"></i></a>
-          <a id="folderLink" target="_blank" rel="noopener"><i data-icon="folder"></i>Open PDF folder<i data-icon="out" class="end"></i></a>
-        </div>
-        <h2>Printed on your invoices</h2>
-        <div class="card facts"><dl id="facts"></dl><p class="hint">To change these, edit the Settings tab in your Google Sheet, then reopen the app.</p></div>
-        <button type="button" class="btn" id="signOut">Sign out on this device</button>
       </section>
     </main>
   </div>
